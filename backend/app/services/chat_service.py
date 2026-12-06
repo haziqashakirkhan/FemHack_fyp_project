@@ -10,11 +10,14 @@ from sqlalchemy.orm import Session
 from app.agents.orchestrator import ConciergeOrchestrator
 from app.services.llm_client import LLMClient
 from app.services.memory_service import (
+    _parse_prefs,
     append_message,
     get_or_create_conversation,
     get_recent_messages,
+    get_user_memories,
     update_conversation_context,
 )
+from app.services.observability_service import record_observability_event
 from app.services.trace_service import record_agent_trace
 
 
@@ -29,6 +32,9 @@ def process_chat_turn(
     conv_id = conversation_id.strip() if conversation_id and conversation_id.strip() else f"conv-{uuid4().hex[:10]}"
     conv = get_or_create_conversation(db, conv_id, customer_id=customer_id)
     history = get_recent_messages(db, conv_id, limit=10)
+    effective_cid = conv.customer_id or customer_id
+    conv_prefs = _parse_prefs(conv.preferences_json)
+    user_memories = get_user_memories(db, effective_cid) if effective_cid else []
 
     append_message(db, conv_id, role="user", content=message)
 
@@ -36,9 +42,11 @@ def process_chat_turn(
     orch = ConciergeOrchestrator(db=db, llm_client=llm_client)
     state = orch.run(
         message=message,
-        customer_id=conv.customer_id or customer_id,
+        customer_id=effective_cid,
         conversation_id=conv_id,
         preferred_area=conv.preferred_area,
+        preferred_language=conv_prefs.get("preferred_language", "English"),
+        user_memories=user_memories,
         active_intent=conv.active_intent,
         history_context=history,
     )
@@ -86,6 +94,36 @@ def process_chat_turn(
         llm_mode=llm_mode,
     )
 
+    scenario_label = f"chat:{'+'.join(completed) if completed else 'general'}"
+    model_used = state.get("model_used")
+    agent_or_model = f"{primary_agent} / {model_used or llm_mode}"
+    record_observability_event(
+        db=db,
+        scenario_name=scenario_label,
+        event_type="agent_turn",
+        agent_or_model=agent_or_model,
+        duration_ms=duration_ms,
+        success=not errors,
+        fallback_used=(llm_mode == "fallback"),
+        prompt_tokens=state.get("prompt_tokens"),
+        completion_tokens=state.get("completion_tokens"),
+        total_tokens=state.get("total_tokens"),
+        model_name=model_used,
+        error_type=state.get("llm_error_type") or ("AgentWarning" if errors else None),
+    )
+    if state.get("llm_error_type"):
+        record_observability_event(
+            db=db,
+            scenario_name=scenario_label,
+            event_type="llm_error",
+            agent_or_model=agent_or_model,
+            duration_ms=duration_ms,
+            success=False,
+            fallback_used=True,
+            error_type=state["llm_error_type"],
+        )
+
+    prefs_out = json.loads(updated_conv.preferences_json)
     return {
         "conversation_id": conv_id,
         "trace_id": trace.trace_id,
@@ -93,10 +131,13 @@ def process_chat_turn(
         "reply": reply,
         "llm_mode": llm_mode,
         "preferred_area": updated_conv.preferred_area,
-        "preferences": json.loads(updated_conv.preferences_json),
+        "preferred_language": prefs_out.get("preferred_language", "English"),
+        "preferences": prefs_out,
         "completed_intents": completed,
         "handoffs": state.get("handoffs", []),
         "tool_calls": state.get("tool_calls", []),
         "pending_confirmations": state.get("pending_confirmations", []),
+        "tickets_created": state.get("tickets_created", []),
+        "duration_ms": round(duration_ms, 2),
         "errors": errors,
     }

@@ -32,10 +32,21 @@ class AgentResult:
     agent_name: str
     reply: str
     llm_mode: str = "fallback"
+    model: Optional[str] = None
+    prompt_tokens: Optional[int] = None
+    completion_tokens: Optional[int] = None
+    total_tokens: Optional[int] = None
+    llm_error_type: Optional[str] = None
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     pending_confirmation: Optional[dict[str, Any]] = None
     data: dict[str, Any] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
+
+
+AREA_ALIASES = {
+    "gulshan": "Gulshan-e-Iqbal",
+    "johar": "Gulistan-e-Johar",
+}
 
 
 def extract_area(text: str, default_area: str | None = None) -> str | None:
@@ -44,6 +55,9 @@ def extract_area(text: str, default_area: str | None = None) -> str | None:
     for area in KNOWN_AREAS:
         if area.lower() in lowered:
             return area
+    for alias, canonical in AREA_ALIASES.items():
+        if re.search(rf"\b{re.escape(alias)}\b", lowered):
+            return canonical
     return default_area
 
 

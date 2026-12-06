@@ -2,12 +2,14 @@
 
 import json
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.agents.base import extract_area
-from app.database.models import Conversation, Customer, Message
+from app.database.models import Conversation, Customer, Message, UserAccount, UserMemory
+from app.services.language_service import detect_language
 from app.tools.booking_tools import get_booking_history
 
 
@@ -30,14 +32,132 @@ def extract_preferences_from_message(message: str, current_prefs: dict[str, Any]
         updated["female_provider"] = True
     if "verified" in lowered:
         updated["verified_only"] = True
-    if "roman urdu" in lowered:
-        updated["preferred_language"] = "Roman Urdu"
-    elif "urdu" in lowered:
-        updated["preferred_language"] = "Urdu"
-    elif "english" in lowered:
-        updated["preferred_language"] = "English"
+
+    fallback_lang = str(current_prefs.get("preferred_language") or "English")
+    detected_lang = detect_language(message, fallback_language=fallback_lang)
+    if detected_lang:
+        updated["preferred_language"] = detected_lang
 
     return updated
+
+
+def upsert_user_memory(
+    db: Session,
+    customer_id: str,
+    memory_key: str,
+    memory_value: str,
+    category: str = "preference",
+    source_conversation_id: str | None = None,
+) -> UserMemory:
+    """Create or update a persistent memory entry scoped strictly to customer_id."""
+    clean_key = memory_key.strip()[:64]
+    existing = db.scalar(
+        select(UserMemory).where(
+            UserMemory.customer_id == customer_id,
+            UserMemory.memory_key == clean_key,
+        )
+    )
+    if existing:
+        existing.memory_value = memory_value.strip()
+        existing.category = category
+        if source_conversation_id:
+            existing.source_conversation_id = source_conversation_id
+        db.commit()
+        db.refresh(existing)
+        return existing
+
+    mem = UserMemory(
+        memory_id=f"MEM-{uuid4().hex[:10].upper()}",
+        customer_id=customer_id,
+        memory_key=clean_key,
+        memory_value=memory_value.strip(),
+        category=category,
+        source_conversation_id=source_conversation_id,
+    )
+    db.add(mem)
+    db.commit()
+    db.refresh(mem)
+    return mem
+
+
+def get_user_memories(db: Session, customer_id: str) -> list[dict[str, Any]]:
+    """Return all persistent memories belonging strictly to customer_id."""
+    rows = db.scalars(
+        select(UserMemory)
+        .where(UserMemory.customer_id == customer_id)
+        .order_by(UserMemory.updated_at.desc(), UserMemory.memory_id.asc())
+    ).all()
+    return [
+        {
+            "memory_id": m.memory_id,
+            "memory_key": m.memory_key,
+            "memory_value": m.memory_value,
+            "category": m.category,
+            "source_conversation_id": m.source_conversation_id,
+            "created_at": m.created_at.isoformat() if m.created_at else None,
+            "updated_at": m.updated_at.isoformat() if m.updated_at else None,
+        }
+        for m in rows
+    ]
+
+
+def get_user_memory_map(db: Session, customer_id: str) -> dict[str, str]:
+    """Return a key->value dict of persistent memories for customer_id."""
+    rows = db.scalars(select(UserMemory).where(UserMemory.customer_id == customer_id)).all()
+    return {r.memory_key: r.memory_value for r in rows}
+
+
+def update_user_memory(
+    db: Session,
+    customer_id: str,
+    memory_id: str,
+    memory_value: str,
+) -> dict[str, Any] | None:
+    """Update a persistent memory only if it belongs to customer_id."""
+    mem = db.scalar(
+        select(UserMemory).where(
+            UserMemory.memory_id == memory_id,
+            UserMemory.customer_id == customer_id,
+        )
+    )
+    if not mem:
+        return None
+    mem.memory_value = memory_value.strip()
+    db.commit()
+    db.refresh(mem)
+    return {
+        "memory_id": mem.memory_id,
+        "memory_key": mem.memory_key,
+        "memory_value": mem.memory_value,
+        "category": mem.category,
+        "source_conversation_id": mem.source_conversation_id,
+        "updated_at": mem.updated_at.isoformat() if mem.updated_at else None,
+    }
+
+
+def delete_user_memory(db: Session, customer_id: str, memory_id: str) -> bool:
+    """Delete an outdated or irrelevant memory only if it belongs to customer_id."""
+    mem = db.scalar(
+        select(UserMemory).where(
+            UserMemory.memory_id == memory_id,
+            UserMemory.customer_id == customer_id,
+        )
+    )
+    if not mem:
+        return False
+    db.delete(mem)
+    db.commit()
+    return True
+
+
+def get_cross_session_context(db: Session, customer_id: str) -> dict[str, Any]:
+    """Retrieve persistent preferences and recent bookings across sessions for customer_id."""
+    memories = get_user_memories(db, customer_id)
+    recent_bookings = get_booking_history(db, customer_id=customer_id, limit=5)
+    return {
+        "memories": memories,
+        "recent_bookings": recent_bookings,
+    }
 
 
 def get_or_create_conversation(
@@ -66,6 +186,16 @@ def get_or_create_conversation(
             default_area = cust.area
             prefs["customer_default_area"] = cust.area
             prefs["preferred_language"] = cust.preferred_language
+            # Hydrate cross-session memories stored from previous conversations
+            mem_map = get_user_memory_map(db, valid_cid)
+            if mem_map.get("preferred_area"):
+                default_area = mem_map["preferred_area"]
+            if mem_map.get("preferred_language"):
+                prefs["preferred_language"] = mem_map["preferred_language"]
+            if mem_map.get("female_provider") == "true":
+                prefs["female_provider"] = True
+            if mem_map.get("verified_only") == "true":
+                prefs["verified_only"] = True
 
     conv = Conversation(
         conversation_id=conversation_id,
@@ -99,6 +229,50 @@ def update_conversation_context(
         conv.active_intent = active_intent
     db.commit()
     db.refresh(conv)
+
+    # Persist learned preferences into cross-session UserMemory
+    if conv.customer_id:
+        if conv.preferred_area:
+            upsert_user_memory(
+                db,
+                conv.customer_id,
+                "preferred_area",
+                conv.preferred_area,
+                category="preference",
+                source_conversation_id=conv.conversation_id,
+            )
+        if prefs.get("preferred_language"):
+            lang = str(prefs["preferred_language"])
+            upsert_user_memory(
+                db,
+                conv.customer_id,
+                "preferred_language",
+                lang,
+                category="preference",
+                source_conversation_id=conv.conversation_id,
+            )
+            acct = db.scalar(select(UserAccount).where(UserAccount.customer_id == conv.customer_id))
+            if acct and acct.preferred_language != lang:
+                acct.preferred_language = lang
+                db.commit()
+        if prefs.get("female_provider"):
+            upsert_user_memory(
+                db,
+                conv.customer_id,
+                "female_provider",
+                "true",
+                category="preference",
+                source_conversation_id=conv.conversation_id,
+            )
+        if prefs.get("verified_only"):
+            upsert_user_memory(
+                db,
+                conv.customer_id,
+                "verified_only",
+                "true",
+                category="preference",
+                source_conversation_id=conv.conversation_id,
+            )
     return conv
 
 

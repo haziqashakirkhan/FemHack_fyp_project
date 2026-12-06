@@ -88,6 +88,7 @@ class HealthAppointmentsAgent:
         customer_id: str | None = None,
         conversation_id: str = "default",
         preferred_area: str | None = None,
+        preferred_language: str = "English",
     ) -> AgentResult:
         tool_calls: list[dict[str, Any]] = []
         lowered = message.lower()

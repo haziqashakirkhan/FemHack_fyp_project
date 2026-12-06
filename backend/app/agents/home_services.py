@@ -13,6 +13,7 @@ from app.agents.base import (
     extract_slot,
 )
 from app.services.confirmation_service import create_pending_booking_confirmation
+from app.services.language_service import is_roman_urdu_mode
 from app.services.llm_client import LLMClient
 from app.tools.booking_tools import cancel_booking, get_booking_history
 from app.tools.provider_tools import check_availability, search_providers
@@ -75,9 +76,11 @@ class HomeServicesAgent:
         customer_id: str | None = None,
         conversation_id: str = "default",
         preferred_area: str | None = None,
+        preferred_language: str = "English",
     ) -> AgentResult:
         tool_calls: list[dict[str, Any]] = []
         lowered = message.lower()
+        ru_mode = is_roman_urdu_mode(preferred_language)
 
         # 1. Cancel booking flow
         booking_id = extract_booking_id(message)
@@ -114,6 +117,9 @@ class HomeServicesAgent:
                 "previous bookings",
                 "meri booking",
                 "booking dikhao",
+                "booking ka status",
+                "status kya hai",
+                "booking status",
                 "بکنگ",
             )
         ):
@@ -128,29 +134,40 @@ class HomeServicesAgent:
             tool_calls.append({"tool": "get_booking_history", "args": {"customer_id": customer_id}, "count": len(history)})
             is_registered_user = customer_id.startswith("U")
             if not history:
-                fallback = (
-                    "No bookings yet. Start by finding a service."
-                    if is_registered_user
-                    else f"No bookings found for customer {customer_id}."
-                )
+                if ru_mode:
+                    fallback = "Abhi aap ki koi booking mojood nahi hai. Aap kisi service ke liye provider search kar sakte hain."
+                else:
+                    fallback = (
+                        "No bookings yet. Start by finding a service."
+                        if is_registered_user
+                        else f"No bookings found for customer {customer_id}."
+                    )
             else:
                 if is_registered_user:
                     lines = [
-                        f"- {b['service_name']} with {b['provider_name']} on {b['scheduled_for']}"
+                        f"- {b['service_name']} ({b['provider_name']}) — {b['scheduled_for']}"
                         f"{' at ' + b['scheduled_slot'] if b.get('scheduled_slot') else ''} "
                         f"({b['status']}, PKR {b['quoted_price_pkr']})"
                         for b in history
                     ]
-                    fallback = "Your recent bookings:\n" + "\n".join(lines)
+                    fallback = (
+                        "Aap ki haaliya bookings:\n" + "\n".join(lines)
+                        if ru_mode
+                        else "Your recent bookings:\n" + "\n".join(lines)
+                    )
                 else:
                     lines = [
                         f"- {b['booking_id']}: {b['service_name']} with {b['provider_name']} on {b['scheduled_for']} "
                         f"({b['status']}, PKR {b['quoted_price_pkr']})"
                         for b in history
                     ]
-                    fallback = f"Recent bookings for {customer_id}:\n" + "\n".join(lines)
+                    fallback = (
+                        f"{customer_id} ki haaliya bookings:\n" + "\n".join(lines)
+                        if ru_mode
+                        else f"Recent bookings for {customer_id}:\n" + "\n".join(lines)
+                    )
             gen = self.llm.generate(
-                system_prompt="Summarize only the exact booking records provided. Reply in the user's language (English or Urdu) without exposing internal IDs.",
+                system_prompt=f"Summarize only the exact booking records provided. Reply naturally in {preferred_language} without exposing internal IDs.",
                 user_prompt=f"User: {message}\nBookings: {history}",
                 fallback_text=fallback,
             )
@@ -158,6 +175,11 @@ class HomeServicesAgent:
                 agent_name=self.name,
                 reply=gen.text,
                 llm_mode=gen.llm_mode,
+                model=gen.model,
+                prompt_tokens=gen.prompt_tokens,
+                completion_tokens=gen.completion_tokens,
+                total_tokens=gen.total_tokens,
+                llm_error_type=gen.error_type,
                 tool_calls=tool_calls,
                 data={"bookings": history},
             )
@@ -312,9 +334,14 @@ class HomeServicesAgent:
 
         # 6. Default: Provider discovery response
         if not providers:
+            no_match_msg = (
+                f"{area + ' mein ' if area else ''}is query ke liye koi verified Home Services provider nahi mila."
+                if ru_mode
+                else f"No verified Home Services providers matched your query{' in ' + area if area else ''}."
+            )
             return AgentResult(
                 agent_name=self.name,
-                reply=f"No verified Home Services providers matched your query{' in ' + area if area else ''}.",
+                reply=no_match_msg,
                 llm_mode="fallback",
                 tool_calls=tool_calls,
             )
@@ -328,9 +355,19 @@ class HomeServicesAgent:
                 f"PKR {p['min_price_pkr']}-{p['max_price_pkr']}, Rating {p['rating_avg']} "
                 f"({p['review_count']} reviews), Sample slots: {', '.join(sample_slots) or 'None'}"
             )
-        fallback = "Here are verified Home Services providers" + (f" in {area}" if area else "") + ":\n" + "\n".join(lines)
+        if ru_mode:
+            fallback = (
+                (f"{area} mein " if area else "")
+                + "verified Home Services providers yeh hain:\n"
+                + "\n".join(lines)
+            )
+        else:
+            fallback = "Here are verified Home Services providers" + (f" in {area}" if area else "") + ":\n" + "\n".join(lines)
         gen = self.llm.generate(
-            system_prompt="Present only the verified providers, prices, and slots listed below. Reply in the user's language (English, Urdu, or Roman Urdu). Do not invent any data.",
+            system_prompt=(
+                f"Present only the verified providers, prices, and slots listed below. "
+                f"Reply naturally in {preferred_language}, preserving service names, provider IDs, and PKR amounts. Do not invent any data."
+            ),
             user_prompt=f"Request: {message}\nProviders:\n" + "\n".join(lines),
             fallback_text=fallback,
         )
@@ -338,6 +375,11 @@ class HomeServicesAgent:
             agent_name=self.name,
             reply=gen.text,
             llm_mode=gen.llm_mode,
+            model=gen.model,
+            prompt_tokens=gen.prompt_tokens,
+            completion_tokens=gen.completion_tokens,
+            total_tokens=gen.total_tokens,
+            llm_error_type=gen.error_type,
             tool_calls=tool_calls,
             data={"providers": providers},
         )

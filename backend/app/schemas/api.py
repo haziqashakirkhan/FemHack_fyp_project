@@ -30,11 +30,14 @@ class ChatResponse(BaseModel):
     reply: str
     llm_mode: str
     preferred_area: Optional[str] = None
+    preferred_language: str = "English"
     preferences: dict[str, Any] = Field(default_factory=dict)
     completed_intents: list[str] = Field(default_factory=list)
     handoffs: list[dict[str, Any]] = Field(default_factory=list)
     tool_calls: list[dict[str, Any]] = Field(default_factory=list)
     pending_confirmations: list[dict[str, Any]] = Field(default_factory=list)
+    tickets_created: list[dict[str, Any]] = Field(default_factory=list)
+    duration_ms: Optional[float] = None
     errors: list[str] = Field(default_factory=list)
 
 
@@ -60,3 +63,33 @@ class WalletResponse(BaseModel):
     session_limit_pkr: int
     session_spent_pkr: int
     remaining_session_limit_pkr: int
+
+
+class MemoryUpsertRequest(BaseModel):
+    """Create or update a persistent user memory entry."""
+
+    memory_key: str = Field(..., min_length=1, max_length=64)
+    memory_value: str = Field(..., min_length=1, max_length=500)
+    category: str = Field(default="preference", max_length=30)
+
+
+class MemoryUpdateRequest(BaseModel):
+    """Update an existing persistent memory value."""
+
+    memory_value: str = Field(..., min_length=1, max_length=500)
+
+
+class TicketCreateRequest(BaseModel):
+    """Create a human-in-the-loop support ticket."""
+
+    issue_summary: str = Field(..., min_length=3, max_length=500)
+    category: str = Field(default="complaint", max_length=40)
+    booking_id: Optional[str] = Field(default=None, max_length=30)
+    conversation_id: Optional[str] = Field(default=None, max_length=64)
+
+
+class TicketStatusUpdateRequest(BaseModel):
+    """Support staff status update for an escalation ticket."""
+
+    status: str = Field(..., pattern="^(Open|In Review|Resolved)$")
+    staff_note: Optional[str] = Field(default=None, max_length=500)

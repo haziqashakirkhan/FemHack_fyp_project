@@ -16,6 +16,10 @@ class LLMGenerationResult:
     text: str
     llm_mode: str  # "groq" | "fallback"
     model: Optional[str] = None
+    prompt_tokens: Optional[int] = None
+    completion_tokens: Optional[int] = None
+    total_tokens: Optional[int] = None
+    error_type: Optional[str] = None
 
 
 class LLMClient:
@@ -62,7 +66,20 @@ class LLMClient:
                     )
                     content = str(response.content).strip()
                     if content:
-                        return LLMGenerationResult(text=content, llm_mode="groq", model=candidate_model)
+                        usage = getattr(response, "usage_metadata", None) or {}
+                        if not usage and isinstance(getattr(response, "response_metadata", None), dict):
+                            usage = response.response_metadata.get("token_usage") or {}
+                        p_tok = usage.get("input_tokens") or usage.get("prompt_tokens")
+                        c_tok = usage.get("output_tokens") or usage.get("completion_tokens")
+                        t_tok = usage.get("total_tokens")
+                        return LLMGenerationResult(
+                            text=content,
+                            llm_mode="groq",
+                            model=candidate_model,
+                            prompt_tokens=int(p_tok) if p_tok is not None else None,
+                            completion_tokens=int(c_tok) if c_tok is not None else None,
+                            total_tokens=int(t_tok) if t_tok is not None else None,
+                        )
                 except Exception as model_exc:
                     if "NotFoundError" in type(model_exc).__name__ and candidate_model != "openai/gpt-oss-20b":
                         logger.warning("Configured Groq model '%s' unavailable; retrying with openai/gpt-oss-20b", candidate_model)
@@ -71,5 +88,6 @@ class LLMClient:
 
             return LLMGenerationResult(text=fallback_text, llm_mode="fallback", model=None)
         except Exception as exc:
-            logger.warning("Groq call failed; using deterministic fallback: %s", type(exc).__name__)
-            return LLMGenerationResult(text=fallback_text, llm_mode="fallback", model=None)
+            err_name = type(exc).__name__
+            logger.warning("Groq call failed; using deterministic fallback: %s", err_name)
+            return LLMGenerationResult(text=fallback_text, llm_mode="fallback", model=None, error_type=err_name)

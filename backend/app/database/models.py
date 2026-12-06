@@ -343,3 +343,69 @@ class AuthSession(Base):
     customer_id: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class UserMemory(Base):
+    """Persistent cross-session user memory isolated per authenticated customer."""
+
+    __tablename__ = "user_memories"
+    __table_args__ = (
+        UniqueConstraint("customer_id", "memory_key", name="uq_customer_memory_key"),
+    )
+
+    memory_id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    customer_id: Mapped[str] = mapped_column(
+        String(20), ForeignKey("customers.customer_id"), nullable=False, index=True
+    )
+    memory_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    memory_value: Mapped[str] = mapped_column(Text, nullable=False)
+    category: Mapped[str] = mapped_column(String(30), nullable=False, default="preference")
+    source_conversation_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+
+
+class SupportTicket(Base):
+    """Human-in-the-loop escalation ticket for unresolved complaints or payment issues."""
+
+    __tablename__ = "support_tickets"
+
+    ticket_id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    customer_id: Mapped[str] = mapped_column(
+        String(20), ForeignKey("customers.customer_id"), nullable=False, index=True
+    )
+    conversation_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    booking_id: Mapped[Optional[str]] = mapped_column(String(30), nullable=True, index=True)
+    category: Mapped[str] = mapped_column(String(40), nullable=False, default="complaint")
+    issue_summary: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="Open", index=True)
+    staff_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+
+
+class ObservabilityEvent(Base):
+    """Lightweight per-scenario latency, token usage, cost, and error monitoring record."""
+
+    __tablename__ = "observability_events"
+
+    event_id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    scenario_name: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    event_type: Mapped[str] = mapped_column(String(30), nullable=False, index=True)
+    agent_or_model: Mapped[str] = mapped_column(String(100), nullable=False)
+    duration_ms: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    prompt_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    completion_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    total_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    estimated_cost_usd: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    cost_status: Mapped[str] = mapped_column(
+        String(40), nullable=False, default="unavailable_no_usage"
+    )
+    success: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    fallback_used: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    error_type: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)

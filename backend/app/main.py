@@ -1,10 +1,12 @@
 """FastAPI application entrypoint for Sahulat AI Concierge."""
 
 from contextlib import asynccontextmanager
+import time
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -60,6 +62,64 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def monitor_requests_middleware(request: Request, call_next):
+    """Track request duration and structured API/DB failures without logging PII or secrets."""
+    start = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception as exc:
+        duration_ms = (time.perf_counter() - start) * 1000.0
+        err_name = type(exc).__name__
+        logger.error(
+            "api_unhandled_error method=%s path=%s duration_ms=%.2f error=%s",
+            request.method,
+            request.url.path,
+            duration_ms,
+            err_name,
+        )
+        try:
+            from app.database.session import SessionLocal
+            from app.services.observability_service import record_observability_event
+
+            event_type = "db_error" if isinstance(exc, SQLAlchemyError) else "api_request"
+            with SessionLocal() as err_db:
+                record_observability_event(
+                    err_db,
+                    scenario_name=f"api:{request.url.path}",
+                    event_type=event_type,
+                    agent_or_model="fastapi",
+                    duration_ms=duration_ms,
+                    success=False,
+                    fallback_used=False,
+                    error_type=err_name,
+                )
+        except Exception:
+            pass
+        raise
+
+    duration_ms = (time.perf_counter() - start) * 1000.0
+    response.headers["X-Process-Time-Ms"] = f"{duration_ms:.2f}"
+    if response.status_code >= 500:
+        logger.error(
+            "api_server_error method=%s path=%s status=%d duration_ms=%.2f",
+            request.method,
+            request.url.path,
+            response.status_code,
+            duration_ms,
+        )
+    else:
+        logger.info(
+            "api_request method=%s path=%s status=%d duration_ms=%.2f",
+            request.method,
+            request.url.path,
+            response.status_code,
+            duration_ms,
+        )
+    return response
+
+
 app.include_router(api_router)
 
 
@@ -80,6 +140,9 @@ def health_check(db: Session = Depends(get_db)) -> HealthResponse:
         "conversations",
         "pending_confirmations",
         "wallet_accounts",
+        "user_memories",
+        "support_tickets",
+        "observability_events",
     ]
     try:
         db.execute(text("SELECT 1"))

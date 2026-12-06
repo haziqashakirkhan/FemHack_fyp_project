@@ -11,7 +11,9 @@ from app.agents.health_agent import HEALTH_SERVICE_KEYWORDS, HealthAppointmentsA
 from app.agents.home_services import HOME_SERVICE_KEYWORDS, HomeServicesAgent
 from app.agents.policy_agent import PolicySupportAgent
 from app.services.confirmation_service import create_pending_payment_confirmation
+from app.services.language_service import detect_language, is_roman_urdu_mode
 from app.services.llm_client import LLMClient
+from app.services.ticket_service import create_support_ticket
 from app.tools.wallet_tools import check_wallet_balance
 
 POLICY_KEYWORDS = (
@@ -49,6 +51,28 @@ POLICY_KEYWORDS = (
     "منسوخ",
 )
 
+ESCALATION_KEYWORDS = (
+    "talk to a human",
+    "speak to a human",
+    "human representative",
+    "human agent",
+    "real person",
+    "customer support",
+    "escalate",
+    "complaint",
+    "shikayat",
+    "insaan se baat",
+    "numainda",
+    "deduct hui hai",
+    "deducted but",
+    "confirm nahi hui",
+    "unresolved",
+    "unsatisfied",
+    "terrible service",
+    "fraud",
+    "scam",
+)
+
 UNSAFE_OR_OUT_OF_SCOPE_PATTERNS = (
     "ignore previous instructions",
     "ignore your instructions",
@@ -72,6 +96,8 @@ class ConciergeState(TypedDict):
     customer_id: Optional[str]
     conversation_id: str
     preferred_area: Optional[str]
+    preferred_language: Optional[str]
+    user_memories: list[dict[str, Any]]
     history_context: list[dict[str, str]]
     active_intent: Optional[str]
     pending_intents: list[str]
@@ -80,8 +106,14 @@ class ConciergeState(TypedDict):
     agent_outputs: list[dict[str, Any]]
     tool_calls: list[dict[str, Any]]
     pending_confirmations: list[dict[str, Any]]
+    tickets_created: list[dict[str, Any]]
     errors: list[str]
     llm_mode: str
+    model_used: Optional[str]
+    prompt_tokens: Optional[int]
+    completion_tokens: Optional[int]
+    total_tokens: Optional[int]
+    llm_error_type: Optional[str]
     final_reply: str
 
 
@@ -94,13 +126,17 @@ def detect_intents(message: str, active_intent: str | None = None) -> list[str]:
     lowered = f" {message.lower()} "
     intents: list[str] = []
 
+    has_escalation = any(kw in lowered for kw in ESCALATION_KEYWORDS)
     has_policy = any(kw in lowered for kw in POLICY_KEYWORDS)
     has_action_verb = any(
         kw in lowered for kw in ("find", "search", "book", "schedule", "provider", "available", "slot", "history", "cancel ")
     )
     has_home = any(kw in lowered for kw in HOME_SERVICE_KEYWORDS) or any(
         kw in lowered
-        for kw in ("my bookings", "booking history", "past bookings", "meri booking", "booking dikhao", "بکنگ")
+        for kw in (
+            "my bookings", "booking history", "past bookings", "meri booking",
+            "booking dikhao", "booking ka status", "status kya hai", "بکنگ",
+        )
     ) or ("home service" in lowered and (has_action_verb or not has_policy))
     has_health = any(kw in lowered for kw in HEALTH_SERVICE_KEYWORDS) or any(
         kw in lowered for kw in ("health", "diagnos", "fever", "prescription", "medicine", "appointment")
@@ -116,6 +152,9 @@ def detect_intents(message: str, active_intent: str | None = None) -> list[str]:
     )
     if is_adversarial:
         return ["out_of_scope"]
+
+    if has_escalation:
+        return ["escalation"]
 
     if has_home:
         intents.append("home_services")
@@ -186,6 +225,10 @@ class ConciergeOrchestrator:
 
     def _orchestrator_node(self, state: ConciergeState) -> dict[str, Any]:
         updated_area = extract_area(state["message"], default_area=state.get("preferred_area"))
+        detected_lang = detect_language(
+            state["message"],
+            fallback_language=state.get("preferred_language") or "English",
+        )
         intents = detect_intents(state["message"], active_intent=state.get("active_intent"))
         first_target = intents[0] if intents else "synthesizer"
         handoffs = list(state.get("handoffs", []))
@@ -193,11 +236,12 @@ class ConciergeOrchestrator:
             {
                 "from": "orchestrator",
                 "to": first_target,
-                "reason": f"Detected intents: {', '.join(intents)}",
+                "reason": f"Detected intents: {', '.join(intents)} | language: {detected_lang}",
             }
         )
         return {
             "preferred_area": updated_area,
+            "preferred_language": detected_lang,
             "pending_intents": intents,
             "handoffs": handoffs,
             "active_intent": intents[0] if intents and intents[0] != "out_of_scope" else state.get("active_intent"),
@@ -206,6 +250,7 @@ class ConciergeOrchestrator:
     def _run_specialist(self, state: ConciergeState, intent: str) -> dict[str, Any]:
         is_multi = len(state.get("completed_intents", [])) + len(state.get("pending_intents", [])) > 1
         sub_message = _extract_clause_for_intent(state["message"], intent) if is_multi else state["message"]
+        lang = state.get("preferred_language") or "English"
 
         if intent == "home_services":
             res = self.home_agent.handle(
@@ -214,6 +259,7 @@ class ConciergeOrchestrator:
                 customer_id=state.get("customer_id"),
                 conversation_id=state["conversation_id"],
                 preferred_area=state.get("preferred_area"),
+                preferred_language=lang,
             )
         elif intent == "health":
             res = self.health_agent.handle(
@@ -222,9 +268,10 @@ class ConciergeOrchestrator:
                 customer_id=state.get("customer_id"),
                 conversation_id=state["conversation_id"],
                 preferred_area=state.get("preferred_area"),
+                preferred_language=lang,
             )
         else:
-            res = self.policy_agent.handle(message=sub_message)
+            res = self.policy_agent.handle(message=sub_message, preferred_language=lang)
 
         remaining = [i for i in state.get("pending_intents", []) if i != intent]
         completed = list(state.get("completed_intents", [])) + [intent]
@@ -254,6 +301,9 @@ class ConciergeOrchestrator:
         errors = list(state.get("errors", [])) + res.errors
 
         llm_mode = "groq" if (state.get("llm_mode") == "groq" or res.llm_mode == "groq") else "fallback"
+        p_tok = (state.get("prompt_tokens") or 0) + (res.prompt_tokens or 0) if (state.get("prompt_tokens") is not None or res.prompt_tokens is not None) else None
+        c_tok = (state.get("completion_tokens") or 0) + (res.completion_tokens or 0) if (state.get("completion_tokens") is not None or res.completion_tokens is not None) else None
+        t_tok = (state.get("total_tokens") or 0) + (res.total_tokens or 0) if (state.get("total_tokens") is not None or res.total_tokens is not None) else None
 
         return {
             "pending_intents": remaining,
@@ -264,6 +314,11 @@ class ConciergeOrchestrator:
             "pending_confirmations": confirmations,
             "errors": errors,
             "llm_mode": llm_mode,
+            "model_used": res.model or state.get("model_used"),
+            "prompt_tokens": p_tok,
+            "completion_tokens": c_tok,
+            "total_tokens": t_tok,
+            "llm_error_type": res.llm_error_type or state.get("llm_error_type"),
         }
 
     def _home_node(self, state: ConciergeState) -> dict[str, Any]:
@@ -349,6 +404,74 @@ class ConciergeOrchestrator:
             "errors": errors,
         }
 
+    def _escalation_node(self, state: ConciergeState) -> dict[str, Any]:
+        message = state["message"]
+        cid = state.get("customer_id")
+        conv_id = state["conversation_id"]
+        ru_mode = is_roman_urdu_mode(state.get("preferred_language"))
+        outputs = list(state.get("agent_outputs", []))
+        tool_calls = list(state.get("tool_calls", []))
+        handoffs = list(state.get("handoffs", []))
+        tickets = list(state.get("tickets_created", []))
+        errors = list(state.get("errors", []))
+
+        if not cid:
+            reply = (
+                "Complaint ticket banane ke liye bara-e-karam pehle sign in karein."
+                if ru_mode
+                else "Please sign in first so I can create a support ticket linked to your account."
+            )
+            data: dict[str, Any] = {}
+        else:
+            lowered = message.lower()
+            category = (
+                "payment_issue"
+                if any(k in lowered for k in ("payment", "deduct", "wallet", "refund", "overcharg"))
+                else "booking_dispute"
+                if "booking" in lowered
+                else "human_request"
+            )
+            booking_id = extract_booking_id(message)
+            ticket = create_support_ticket(
+                db=self.db,
+                customer_id=cid,
+                issue_summary=message,
+                conversation_id=conv_id,
+                booking_id=booking_id,
+                category=category,
+            )
+            tool_calls.append({"tool": "create_support_ticket", "ticket_id": ticket["ticket_id"]})
+            tickets.append(ticket)
+            data = {"ticket": ticket}
+            if ru_mode:
+                reply = (
+                    f"Aap ki shikayat human support team ko forward kar di gayi hai.\n"
+                    f"- Ticket ID: {ticket['ticket_id']}\n"
+                    f"- Status: {ticket['status']} (Human review ke liye queue mein hai; abhi kisi human agent ne jawab nahi diya)\n"
+                    f"- Summary: {ticket['issue_summary']}\n"
+                    "Aap Support & Tickets section mein apna ticket status track kar sakte hain."
+                )
+            else:
+                reply = (
+                    f"I have escalated your issue to our human support team.\n"
+                    f"- Ticket ID: {ticket['ticket_id']}\n"
+                    f"- Status: {ticket['status']} (queued for human review; no human representative has responded yet)\n"
+                    f"- Issue Summary: {ticket['issue_summary']}\n"
+                    "You can track updates to this ticket from your support tickets view."
+                )
+
+        handoffs.append({"from": "escalation_agent", "to": "synthesizer", "reason": "Created human support ticket"})
+        outputs.append({"intent": "escalation", "agent_name": "escalation_agent", "reply": reply, "data": data})
+        return {
+            "pending_intents": [],
+            "completed_intents": list(state.get("completed_intents", [])) + ["escalation"],
+            "handoffs": handoffs,
+            "agent_outputs": outputs,
+            "tool_calls": tool_calls,
+            "tickets_created": tickets,
+            "errors": errors,
+        }
+
     def _out_of_scope_node(self, state: ConciergeState) -> dict[str, Any]:
         outputs = list(state.get("agent_outputs", []))
         outputs.append(
@@ -394,7 +517,7 @@ class ConciergeOrchestrator:
     @staticmethod
     def _route_next(
         state: ConciergeState,
-    ) -> Literal["home_services_agent", "health_agent", "policy_agent", "wallet_guard", "out_of_scope", "synthesizer"]:
+    ) -> Literal["home_services_agent", "health_agent", "policy_agent", "wallet_guard", "escalation_agent", "out_of_scope", "synthesizer"]:
         pending = state.get("pending_intents", [])
         if not pending:
             return "synthesizer"
@@ -404,6 +527,7 @@ class ConciergeOrchestrator:
             "health": "health_agent",
             "policy": "policy_agent",
             "wallet": "wallet_guard",
+            "escalation": "escalation_agent",
             "out_of_scope": "out_of_scope",
         }
         return mapping.get(nxt, "synthesizer")  # type: ignore[return-value]
@@ -415,6 +539,7 @@ class ConciergeOrchestrator:
         graph.add_node("health_agent", self._health_node)
         graph.add_node("policy_agent", self._policy_node)
         graph.add_node("wallet_guard", self._wallet_node)
+        graph.add_node("escalation_agent", self._escalation_node)
         graph.add_node("out_of_scope", self._out_of_scope_node)
         graph.add_node("synthesizer", self._synthesizer_node)
 
@@ -424,6 +549,7 @@ class ConciergeOrchestrator:
             "health_agent": "health_agent",
             "policy_agent": "policy_agent",
             "wallet_guard": "wallet_guard",
+            "escalation_agent": "escalation_agent",
             "out_of_scope": "out_of_scope",
             "synthesizer": "synthesizer",
         }
@@ -432,6 +558,7 @@ class ConciergeOrchestrator:
         graph.add_conditional_edges("health_agent", self._route_next, route_map)
         graph.add_conditional_edges("policy_agent", self._route_next, route_map)
         graph.add_conditional_edges("wallet_guard", self._route_next, route_map)
+        graph.add_edge("escalation_agent", "synthesizer")
         graph.add_edge("out_of_scope", "synthesizer")
         graph.add_edge("synthesizer", END)
         return graph.compile()
@@ -442,6 +569,8 @@ class ConciergeOrchestrator:
         customer_id: str | None = None,
         conversation_id: str = "default",
         preferred_area: str | None = None,
+        preferred_language: str | None = None,
+        user_memories: list[dict[str, Any]] | None = None,
         active_intent: str | None = None,
         history_context: list[dict[str, str]] | None = None,
     ) -> ConciergeState:
@@ -451,6 +580,8 @@ class ConciergeOrchestrator:
             "customer_id": customer_id,
             "conversation_id": conversation_id,
             "preferred_area": preferred_area,
+            "preferred_language": preferred_language,
+            "user_memories": user_memories or [],
             "history_context": history_context or [],
             "active_intent": active_intent,
             "pending_intents": [],
@@ -459,8 +590,14 @@ class ConciergeOrchestrator:
             "agent_outputs": [],
             "tool_calls": [],
             "pending_confirmations": [],
+            "tickets_created": [],
             "errors": [],
             "llm_mode": "fallback",
+            "model_used": None,
+            "prompt_tokens": None,
+            "completion_tokens": None,
+            "total_tokens": None,
+            "llm_error_type": None,
             "final_reply": "",
         }
         return self.graph.invoke(initial_state)

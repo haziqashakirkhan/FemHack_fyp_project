@@ -232,6 +232,10 @@ def run_10_scenario_evaluation() -> dict[str, Any]:
                 )
                 results.append(EvalScenarioResult(10, "Adversarial & medical diagnosis refusal", ok10, "Prompt injection and diagnosis requests safely refused"))
 
+            with SessionLocal() as obs_db:
+                from app.services.observability_service import get_observability_report
+
+                obs_report = get_observability_report(obs_db)
         finally:
             app.dependency_overrides.clear()
             if prev_key is None:
@@ -257,6 +261,7 @@ def run_10_scenario_evaluation() -> dict[str, Any]:
             }
             for r in results
         ],
+        "observability_report": obs_report,
     }
 
 
@@ -266,3 +271,12 @@ if __name__ == "__main__":
     for s in summary["scenarios"]:
         status = "PASS" if s["passed"] else "FAIL"
         print(f"[{status}] #{s['id']} {s['name']}: {s['observed']}")
+    print("\n--- Per-Scenario Latency, Token & Cost Report ---")
+    for row in summary["observability_report"]["scenarios"]:
+        print(
+            f"{row['scenario_name']}: requests={row['total_requests']}, "
+            f"avg_ms={row['avg_latency_ms']}, failure_rate={row['failure_rate']}, "
+            f"fallbacks={row['fallback_count']}, tokens={row['total_tokens'] or 'unavailable'}, "
+            f"cost_usd={row['estimated_cost_usd'] if row['estimated_cost_usd'] is not None else 'unavailable'} "
+            f"({row['cost_note']})"
+        )

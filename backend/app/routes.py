@@ -6,6 +6,7 @@ from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, stat
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.database.models import Conversation, Message, UserAccount
 from app.database.session import get_db
 from app.schemas.api import (
@@ -13,6 +14,10 @@ from app.schemas.api import (
     ChatRequest,
     ChatResponse,
     ConfirmActionRequest,
+    MemoryUpdateRequest,
+    MemoryUpsertRequest,
+    TicketCreateRequest,
+    TicketStatusUpdateRequest,
     WalletResponse,
 )
 from app.schemas.auth import (
@@ -31,7 +36,21 @@ from app.services.auth_service import (
 )
 from app.services.chat_service import process_chat_turn
 from app.services.confirmation_service import confirm_pending_action
-from app.services.memory_service import get_conversation_detail
+from app.services.memory_service import (
+    delete_user_memory,
+    get_conversation_detail,
+    get_cross_session_context,
+    update_user_memory,
+    upsert_user_memory,
+)
+from app.services.observability_service import get_monitoring_summary, get_observability_report
+from app.services.ticket_service import (
+    create_support_ticket,
+    get_ticket_for_user,
+    list_all_tickets_staff,
+    list_user_tickets,
+    update_ticket_status,
+)
 from app.services.trace_service import get_traces_for_conversation
 from app.tools.booking_tools import cancel_booking, get_booking_history
 from app.tools.provider_tools import search_providers
@@ -378,3 +397,187 @@ def get_traces_endpoint(
         )
     traces = get_traces_for_conversation(db, conversation_id)
     return {"conversation_id": conversation_id, "count": len(traces), "traces": traces}
+
+
+# ---------------------------------------------------------------------------
+# Persistent Cross-Session Memory Endpoints (User-Isolated)
+# ---------------------------------------------------------------------------
+
+@router.get("/memories")
+def list_memories_endpoint(
+    auth_user: UserAccount = Depends(require_auth_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return persistent memories and recent booking context strictly for the authenticated user."""
+    ctx = get_cross_session_context(db, auth_user.customer_id)
+    return {
+        "count": len(ctx["memories"]),
+        "memories": ctx["memories"],
+        "recent_bookings": ctx["recent_bookings"],
+    }
+
+
+@router.post("/memories", status_code=status.HTTP_201_CREATED)
+def upsert_memory_endpoint(
+    payload: MemoryUpsertRequest,
+    auth_user: UserAccount = Depends(require_auth_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Create or update a persistent memory for the authenticated user."""
+    mem = upsert_user_memory(
+        db=db,
+        customer_id=auth_user.customer_id,
+        memory_key=payload.memory_key,
+        memory_value=payload.memory_value,
+        category=payload.category,
+    )
+    return {
+        "memory_id": mem.memory_id,
+        "memory_key": mem.memory_key,
+        "memory_value": mem.memory_value,
+        "category": mem.category,
+    }
+
+
+@router.patch("/memories/{memory_id}")
+def update_memory_endpoint(
+    memory_id: str,
+    payload: MemoryUpdateRequest,
+    auth_user: UserAccount = Depends(require_auth_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Update a persistent memory owned by the authenticated user."""
+    updated = update_user_memory(db, auth_user.customer_id, memory_id, payload.memory_value)
+    if not updated:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Memory '{memory_id}' not found for your account.",
+        )
+    return updated
+
+
+@router.delete("/memories/{memory_id}")
+def delete_memory_endpoint(
+    memory_id: str,
+    auth_user: UserAccount = Depends(require_auth_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Remove an outdated or irrelevant memory owned by the authenticated user."""
+    deleted = delete_user_memory(db, auth_user.customer_id, memory_id)
+    if not deleted:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Memory '{memory_id}' not found for your account.",
+        )
+    return {"success": True, "deleted_memory_id": memory_id}
+
+
+# ---------------------------------------------------------------------------
+# Human-in-the-Loop Escalation Ticket Endpoints
+# ---------------------------------------------------------------------------
+
+def _require_staff_key(x_support_staff_key: Optional[str]) -> None:
+    expected = get_settings().support_staff_key.strip()
+    if not expected or not x_support_staff_key or x_support_staff_key.strip() != expected:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Valid support staff credentials are required.",
+        )
+
+
+@router.get("/tickets")
+def list_my_tickets_endpoint(
+    auth_user: UserAccount = Depends(require_auth_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """List support escalation tickets strictly belonging to the authenticated user."""
+    items = list_user_tickets(db, auth_user.customer_id)
+    return {"count": len(items), "tickets": items}
+
+
+@router.post("/tickets", status_code=status.HTTP_201_CREATED)
+def create_ticket_endpoint(
+    payload: TicketCreateRequest,
+    auth_user: UserAccount = Depends(require_auth_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Create a persistent human support escalation ticket for the authenticated user."""
+    return create_support_ticket(
+        db=db,
+        customer_id=auth_user.customer_id,
+        issue_summary=payload.issue_summary,
+        conversation_id=payload.conversation_id,
+        booking_id=payload.booking_id,
+        category=payload.category,
+    )
+
+
+@router.get("/tickets/{ticket_id}")
+def get_my_ticket_endpoint(
+    ticket_id: str,
+    auth_user: UserAccount = Depends(require_auth_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Retrieve a support ticket strictly belonging to the authenticated user."""
+    ticket = get_ticket_for_user(db, ticket_id, auth_user.customer_id)
+    if not ticket:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Support ticket '{ticket_id}' not found for your account.",
+        )
+    return ticket
+
+
+@router.get("/staff/tickets")
+def staff_list_tickets_endpoint(
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    x_support_staff_key: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Allow authorized support staff to inspect all escalation tickets."""
+    _require_staff_key(x_support_staff_key)
+    items = list_all_tickets_staff(db, status_filter=status_filter)
+    return {"count": len(items), "tickets": items}
+
+
+@router.patch("/tickets/{ticket_id}/status")
+def staff_update_ticket_status_endpoint(
+    ticket_id: str,
+    payload: TicketStatusUpdateRequest,
+    x_support_staff_key: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Allow authorized support staff to update ticket status ('Open', 'In Review', 'Resolved')."""
+    _require_staff_key(x_support_staff_key)
+    try:
+        updated = update_ticket_status(db, ticket_id, payload.status, staff_note=payload.staff_note)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    if not updated:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Support ticket '{ticket_id}' not found.",
+        )
+    return updated
+
+
+# ---------------------------------------------------------------------------
+# Monitoring & Per-Scenario Cost/Latency Observability Endpoints
+# ---------------------------------------------------------------------------
+
+@router.get("/monitoring/summary")
+def monitoring_summary_endpoint(
+    _auth_user: UserAccount = Depends(require_auth_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return structured API, agent, database, and LLM error counts without PII."""
+    return get_monitoring_summary(db)
+
+
+@router.get("/observability/report")
+def observability_report_endpoint(
+    _auth_user: UserAccount = Depends(require_auth_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return per-scenario latency, failure rate, token usage, and estimated cost report."""
+    return get_observability_report(db)
