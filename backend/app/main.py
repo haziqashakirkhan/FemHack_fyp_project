@@ -123,6 +123,18 @@ async def monitor_requests_middleware(request: Request, call_next):
 app.include_router(api_router)
 
 
+@app.get("/", tags=["System"])
+def root_info() -> dict[str, str]:
+    """Root service metadata endpoint so '/' returns a helpful status payload."""
+    return {
+        "service": settings.app_name,
+        "version": settings.app_version,
+        "status": "ok",
+        "health": "/health",
+        "docs": "/docs",
+    }
+
+
 @app.get("/health", response_model=HealthResponse, tags=["System"])
 def health_check(db: Session = Depends(get_db)) -> HealthResponse:
     """Verify API availability, database connectivity, and row counts."""
