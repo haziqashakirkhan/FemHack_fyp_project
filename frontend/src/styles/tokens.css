@@ -1,0 +1,49 @@
+/* Sahulat — Editorial Design Tokens */
+
+:root {
+  /* Core Palette */
+  --color-ivory: #F4F3EC;
+  --color-cream: #F8F7F0;
+  --color-pale-sage: #DCE9D9;
+  --color-fresh-green: #B8D0B5;
+  --color-forest: #244B3A;
+  --color-evergreen: #173729;
+  --color-brass: #B9A477;
+  --color-neon-lime: #B7FF6B;
+  --color-soft-lime: #D5F5B5;
+  --color-charcoal: #303B34;
+  --color-text-muted: #56635B;
+
+  /* Hairlines & Surfaces */
+  --hairline: rgba(36, 75, 58, 0.16);
+  --hairline-strong: rgba(36, 75, 58, 0.32);
+  --hairline-light: rgba(244, 243, 236, 0.16);
+
+  /* Status Dots */
+  --dot-ok: #244B3A;
+  --dot-warn: #B9A477;
+  --dot-err: #8C3B32;
+  --dot-muted: #7B857E;
+
+  /* Typography */
+  --font-display: "DM Serif Display", Georgia, serif;
+  --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+
+  /* Expressive Scale */
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-lg: 1.15rem;
+  --text-statement: clamp(2.2rem, 4vw, 3.6rem);
+  --text-hero: clamp(3.1rem, 6.2vw, 5.4rem);
+
+  /* Layout */
+  --container-max: 1380px;
+  --radius-sharp: 2px;
+  --radius-subtle: 6px;
+
+  /* Motion */
+  --ease-editorial: cubic-bezier(0.19, 1, 0.22, 1);
+  --duration-fast: 180ms;
+  --duration-base: 340ms;
+}

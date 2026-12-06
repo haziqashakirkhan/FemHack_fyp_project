@@ -1,0 +1,50 @@
+# Environment & secret files
+.env
+.env.*
+!.env.example
+!backend/.env.example
+!frontend/.env.example
+
+# Python virtual environments & caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage/
+htmlcov/
+
+# SQLite database files
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+
+# Node & Frontend build outputs
+node_modules/
+frontend/node_modules/
+dist/
+frontend/dist/
+.vite/
+
+# Deployment & IDE / OS artifacts
+.vercel/
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs & temporary artifacts
+*.log
+logs/
+tmp/
