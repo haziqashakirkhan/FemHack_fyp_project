@@ -115,6 +115,7 @@ export const sahulatApi = {
   sendChat(payload: {
     message: string;
     conversation_id?: string | null;
+    preferred_language?: string | null;
   }): Promise<ChatResponse> {
     return requestJson<ChatResponse>("/api/chat", {
       method: "POST",

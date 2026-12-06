@@ -21,7 +21,8 @@ PURE_ROMAN_URDU_WORDS = {
     "dikhao", "batao", "batayein", "kitna", "kitni", "kitne", "kaun", "kahan",
     "abhi", "aaj", "kal", "madad", "shikayat", "paise", "paisay", "waqt",
     "wapas", "mansookh", "mein", "hui", "hua", "baat", "insaan", "numainda",
-    "bhejo", "chahie", "zaroorat", "masla", "maslay",
+    "bhejo", "chahie", "zaroorat", "masla", "maslay", "ke", "liye", "kar", "dein",
+    "karni", "aapki", "ki", "ka", "ko",
 }
 
 ENGLISH_WORDS = {

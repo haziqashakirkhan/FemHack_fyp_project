@@ -69,6 +69,7 @@ export interface ChatResponse {
   reply: string;
   llm_mode: string;
   preferred_area: string | null;
+  preferred_language?: string;
   preferences: Record<string, unknown>;
   completed_intents: string[];
   tool_calls: ToolCallTrace[];

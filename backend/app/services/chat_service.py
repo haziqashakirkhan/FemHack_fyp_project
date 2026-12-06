@@ -26,6 +26,7 @@ def process_chat_turn(
     message: str,
     conversation_id: str | None = None,
     customer_id: str | None = None,
+    preferred_language: str | None = None,
     llm_client: LLMClient | None = None,
 ) -> dict[str, Any]:
     """Run one chat turn with persistent memory, orchestrator execution, and structured trace."""
@@ -40,12 +41,14 @@ def process_chat_turn(
 
     start = time.perf_counter()
     orch = ConciergeOrchestrator(db=db, llm_client=llm_client)
+    starting_language = preferred_language or conv_prefs.get("preferred_language", "English")
     state = orch.run(
         message=message,
         customer_id=effective_cid,
         conversation_id=conv_id,
         preferred_area=conv.preferred_area,
-        preferred_language=conv_prefs.get("preferred_language", "English"),
+        preferred_language=starting_language,
+        language_override=preferred_language,
         user_memories=user_memories,
         active_intent=conv.active_intent,
         history_context=history,
@@ -67,6 +70,7 @@ def process_chat_turn(
         message=message,
         new_area=state.get("preferred_area"),
         active_intent=state.get("active_intent"),
+        explicit_language=preferred_language,
     )
 
     reply = state.get("final_reply", "")

@@ -215,6 +215,7 @@ def chat_endpoint(
         message=payload.message,
         conversation_id=payload.conversation_id,
         customer_id=effective_customer_id,
+        preferred_language=payload.preferred_language,
     )
     return ChatResponse(**result)
 

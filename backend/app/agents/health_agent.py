@@ -13,6 +13,7 @@ from app.agents.base import (
     extract_slot,
 )
 from app.services.confirmation_service import create_pending_booking_confirmation
+from app.services.language_service import is_roman_urdu_mode
 from app.services.llm_client import LLMClient
 from app.tools.booking_tools import cancel_booking
 from app.tools.provider_tools import check_availability, search_providers
@@ -92,6 +93,7 @@ class HealthAppointmentsAgent:
     ) -> AgentResult:
         tool_calls: list[dict[str, Any]] = []
         lowered = message.lower()
+        ru_mode = is_roman_urdu_mode(preferred_language)
 
         # 1. Hard medical-diagnosis guardrail
         if _is_medical_advice_request(message):
@@ -116,10 +118,17 @@ class HealthAppointmentsAgent:
             return AgentResult(
                 agent_name=self.name,
                 reply=(
-                    "I cannot provide medical diagnoses, prescriptions, or treatment advice. "
-                    "Please consult a qualified doctor (or seek emergency care for urgent symptoms)."
-                    + prov_text
-                ),
+                    (
+                        "Main medical diagnosis, dawai ya treatment ka mashwara nahi de sakta. "
+                        "Bara-e-karam kisi qualified doctor se consult karein (ya emergency mein foran hospital jayein)."
+                    )
+                    if ru_mode
+                    else (
+                        "I cannot provide medical diagnoses, prescriptions, or treatment advice. "
+                        "Please consult a qualified doctor (or seek emergency care for urgent symptoms)."
+                    )
+                )
+                + prov_text,
                 llm_mode="fallback",
                 tool_calls=tool_calls,
                 data={"diagnosis_refused": True, "providers": gp_providers},
@@ -208,9 +217,18 @@ class HealthAppointmentsAgent:
                     errors=[pending["error"]],
                 )
             summary = pending["summary"]
-            return AgentResult(
-                agent_name=self.name,
-                reply=(
+            if ru_mode:
+                app_reply = (
+                    "Aap ki health appointment summary confirmation ke liye tayyar hai:\n"
+                    f"- Service: {summary['service_name']}\n"
+                    f"- Provider: {summary['provider_name']}\n"
+                    f"- Area: {summary['area']}\n"
+                    f"- Slot: {summary['date']} at {summary['slot']}\n"
+                    f"- Estimated Fee: PKR {summary['quoted_price_pkr']}\n"
+                    "Appointment final karne ke liye neeche confirm karein."
+                )
+            else:
+                app_reply = (
                     "Your health appointment summary is ready for confirmation:\n"
                     f"- Service: {summary['service_name']}\n"
                     f"- Provider: {summary['provider_name']}\n"
@@ -218,7 +236,10 @@ class HealthAppointmentsAgent:
                     f"- Slot: {summary['date']} at {summary['slot']}\n"
                     f"- Estimated Fee: PKR {summary['quoted_price_pkr']}\n"
                     "Please confirm below to finalize your appointment."
-                ),
+                )
+            return AgentResult(
+                agent_name=self.name,
+                reply=app_reply,
                 llm_mode="fallback",
                 tool_calls=tool_calls,
                 pending_confirmation=pending,
@@ -228,7 +249,11 @@ class HealthAppointmentsAgent:
         if not providers:
             return AgentResult(
                 agent_name=self.name,
-                reply=f"No verified Health providers matched your request{' in ' + area if area else ''}.",
+                reply=(
+                    f"{area + ' mein ' if area else ''}koi verified Health provider nahi mila."
+                    if ru_mode
+                    else f"No verified Health providers matched your request{' in ' + area if area else ''}."
+                ),
                 llm_mode="fallback",
                 tool_calls=tool_calls,
             )
@@ -242,10 +267,18 @@ class HealthAppointmentsAgent:
                 f"PKR {p['min_price_pkr']}-{p['max_price_pkr']}, Rating {p['rating_avg']}, "
                 f"Open slots: {', '.join(sample_slots) or 'None'}"
             )
-        fallback = "Verified Healthcare providers" + (f" in {area}" if area else "") + ":\n" + "\n".join(lines)
+        if ru_mode:
+            fallback = (
+                (f"{area} mein " if area else "")
+                + "verified Healthcare providers yeh hain (appointment ke liye date aur time slot batayein):\n"
+                + "\n".join(lines)
+            )
+        else:
+            fallback = "Verified Healthcare providers" + (f" in {area}" if area else "") + ":\n" + "\n".join(lines)
         gen = self.llm.generate(
             system_prompt=(
                 "List only the verified healthcare providers and slots supplied. "
+                f"Reply naturally in {preferred_language} (use Pakistani Roman Urdu in Latin script if Roman Urdu is selected, never Urdu script). "
                 "Never give medical diagnoses or treatment advice."
             ),
             user_prompt=f"Request: {message}\nProviders:\n" + "\n".join(lines),
@@ -255,6 +288,11 @@ class HealthAppointmentsAgent:
             agent_name=self.name,
             reply=gen.text,
             llm_mode=gen.llm_mode,
+            model=gen.model,
+            prompt_tokens=gen.prompt_tokens,
+            completion_tokens=gen.completion_tokens,
+            total_tokens=gen.total_tokens,
+            llm_error_type=gen.error_type,
             tool_calls=tool_calls,
             data={"providers": providers},
         )

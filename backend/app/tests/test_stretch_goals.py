@@ -265,3 +265,92 @@ def test_cost_estimator_never_fabricates_missing_usage():
     cost_ok, status_ok = estimate_model_cost_usd("openai/gpt-oss-20b", 1000, 500, fallback_used=False)
     assert cost_ok is not None and cost_ok > 0
     assert status_ok == "estimated"
+
+
+def test_end_to_end_roman_urdu_examples_and_language_selector(api_client):
+    import re
+
+    h1 = _register(api_client, "Bilal Roman", "bilal.ru@example.pk", area="DHA")
+    urdu_script_re = re.compile(r"[\u0600-\u06FF]")
+
+    # 1. English example
+    r_en = api_client.post(
+        "/api/chat",
+        headers=h1,
+        json={"conversation_id": "ru-e2e-1", "message": "I need an electrician in Gulshan."},
+    )
+    assert r_en.status_code == 200
+    assert r_en.json()["preferred_language"] == "English"
+    assert r_en.json()["preferred_area"] == "Gulshan-e-Iqbal"
+    assert "Electrician" in r_en.json()["reply"]
+
+    # 2. Roman Urdu provider search
+    r_ru_elec = api_client.post(
+        "/api/chat",
+        headers=h1,
+        json={"conversation_id": "ru-e2e-2", "message": "Mujhe Gulshan mein electrician chahiye."},
+    )
+    assert r_ru_elec.status_code == 200
+    assert r_ru_elec.json()["preferred_language"] == "Roman Urdu"
+    assert r_ru_elec.json()["preferred_area"] == "Gulshan-e-Iqbal"
+    assert "Electrician" in r_ru_elec.json()["reply"]
+    assert "yeh hain" in r_ru_elec.json()["reply"]
+    assert not urdu_script_re.search(r_ru_elec.json()["reply"])
+
+    # 3. Roman Urdu appointment request
+    r_ru_appt = api_client.post(
+        "/api/chat",
+        headers=h1,
+        json={"conversation_id": "ru-e2e-2", "message": "Kal ke liye appointment book kar dein."},
+    )
+    assert r_ru_appt.status_code == 200
+    assert r_ru_appt.json()["preferred_language"] in ("Roman Urdu", "Mixed")
+    assert "health_agent" in str(r_ru_appt.json()) or "Healthcare" in r_ru_appt.json()["reply"]
+    assert not urdu_script_re.search(r_ru_appt.json()["reply"])
+
+    # 4. Roman Urdu booking cancellation without ID
+    r_ru_cancel = api_client.post(
+        "/api/chat",
+        headers=h1,
+        json={"conversation_id": "ru-e2e-2", "message": "Meri booking cancel karni hai."},
+    )
+    assert r_ru_cancel.status_code == 200
+    assert "booking" in r_ru_cancel.json()["reply"].lower()
+    assert not urdu_script_re.search(r_ru_cancel.json()["reply"])
+
+    # 5. Roman Urdu policy FAQ (grounded)
+    r_ru_policy = api_client.post(
+        "/api/chat",
+        headers=h1,
+        json={"conversation_id": "ru-e2e-2", "message": "Aapki service ki policy kya hai?"},
+    )
+    assert r_ru_policy.status_code == 200
+    assert "Sahulat ki Help Centre policy ke mutabiq" in r_ru_policy.json()["reply"]
+    assert not urdu_script_re.search(r_ru_policy.json()["reply"])
+
+    # 6. Explicit UI language selector override (Roman Urdu on English text, then switch back to English)
+    r_override_ru = api_client.post(
+        "/api/chat",
+        headers=h1,
+        json={
+            "conversation_id": "ru-e2e-3",
+            "message": "Find a plumber",
+            "preferred_language": "Roman Urdu",
+        },
+    )
+    assert r_override_ru.status_code == 200
+    assert r_override_ru.json()["preferred_language"] == "Roman Urdu"
+    assert "yeh hain" in r_override_ru.json()["reply"]
+
+    r_override_en = api_client.post(
+        "/api/chat",
+        headers=h1,
+        json={
+            "conversation_id": "ru-e2e-3",
+            "message": "Find a plumber",
+            "preferred_language": "English",
+        },
+    )
+    assert r_override_en.status_code == 200
+    assert r_override_en.json()["preferred_language"] == "English"
+    assert "Here are verified Home Services providers" in r_override_en.json()["reply"]

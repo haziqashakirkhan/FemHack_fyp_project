@@ -65,7 +65,7 @@ class PolicySupportAgent:
         gen = self.llm.generate(
             system_prompt=(
                 "Answer the user's policy question using ONLY the provided Sahulat FAQ sections. "
-                f"Reply naturally in {preferred_language}, preserving key terms (JazzCash, EasyPaisa, PKR). "
+                f"Reply naturally in {preferred_language}. If {preferred_language} is Roman Urdu, use natural Pakistani Roman Urdu in Latin script ONLY (never Urdu/Arabic script), keeping terms like JazzCash, EasyPaisa, Raast, and PKR intact. "
                 "If the answer is not in the provided sections, state that clearly and do not invent rules."
             ),
             user_prompt=f"Question: {message}\n\nPolicy Context:\n{context_text}",

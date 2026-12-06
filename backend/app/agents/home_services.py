@@ -84,17 +84,27 @@ class HomeServicesAgent:
 
         # 1. Cancel booking flow
         booking_id = extract_booking_id(message)
-        if "cancel" in lowered and booking_id:
+        wants_cancel = any(kw in lowered for kw in ("cancel", "mansookh", "منسوخ"))
+        if wants_cancel and booking_id:
             res = cancel_booking(db, booking_id=booking_id, customer_id=customer_id, reason="User requested cancellation")
             tool_calls.append({"tool": "cancel_booking", "args": {"booking_id": booking_id}, "success": res["success"]})
             if res["success"]:
                 fallback = (
-                    f"Booking {booking_id} has been cancelled and its time slot has been released."
+                    f"Booking {booking_id} cancel kar di gayi hai aur iska time slot release ho gaya hai."
+                    if ru_mode
+                    else f"Booking {booking_id} has been cancelled and its time slot has been released."
                 )
             else:
-                fallback = f"Could not cancel booking {booking_id}: {res['error']}"
+                fallback = (
+                    f"Booking {booking_id} cancel nahi ho saki: {res['error']}"
+                    if ru_mode
+                    else f"Could not cancel booking {booking_id}: {res['error']}"
+                )
             gen = self.llm.generate(
-                system_prompt="Summarize the booking cancellation result accurately without inventing details.",
+                system_prompt=(
+                    f"Summarize the booking cancellation result accurately in {preferred_language} "
+                    "(use natural Pakistani Roman Urdu in Latin script if Roman Urdu is selected) without inventing details."
+                ),
                 user_prompt=f"User: {message}\nResult: {res}",
                 fallback_text=fallback,
             )
@@ -102,9 +112,52 @@ class HomeServicesAgent:
                 agent_name=self.name,
                 reply=gen.text,
                 llm_mode=gen.llm_mode,
+                model=gen.model,
+                prompt_tokens=gen.prompt_tokens,
+                completion_tokens=gen.completion_tokens,
+                total_tokens=gen.total_tokens,
+                llm_error_type=gen.error_type,
                 tool_calls=tool_calls,
                 data={"cancellation": res},
                 errors=[] if res["success"] else [res["error"]],
+            )
+        if wants_cancel and not booking_id:
+            if not customer_id:
+                return AgentResult(
+                    agent_name=self.name,
+                    reply=(
+                        "Booking cancel karne ke liye bara-e-karam pehle sign in karein."
+                        if ru_mode
+                        else "Please sign in first so I can look up and cancel your booking."
+                    ),
+                    llm_mode="fallback",
+                    tool_calls=tool_calls,
+                )
+            history = get_booking_history(db, customer_id=customer_id, limit=5)
+            tool_calls.append({"tool": "get_booking_history", "args": {"customer_id": customer_id}, "count": len(history)})
+            active = [b for b in history if b["status"] in ("Confirmed", "Pending")]
+            if not active:
+                reply = (
+                    "Aap ke account mein is waqt koi active booking cancel karne ke liye mojood nahi hai."
+                    if ru_mode
+                    else "You do not have any active bookings to cancel right now."
+                )
+            else:
+                items = "\n".join(
+                    f"- {b['booking_id']}: {b['service_name']} ({b['provider_name']}) — {b['scheduled_for']} ({b['status']})"
+                    for b in active
+                )
+                reply = (
+                    f"Bara-e-karam batayein aap kaunsi booking cancel karna chahte hain (maslan `Cancel {active[0]['booking_id']}`):\n{items}"
+                    if ru_mode
+                    else f"Please specify which booking ID you want to cancel (for example `Cancel {active[0]['booking_id']}`):\n{items}"
+                )
+            return AgentResult(
+                agent_name=self.name,
+                reply=reply,
+                llm_mode="fallback",
+                tool_calls=tool_calls,
+                data={"bookings": active},
             )
 
         # 2. Booking history flow
@@ -203,10 +256,16 @@ class HomeServicesAgent:
                     errors=[avail["error"]],
                 )
             slots_preview = [f"{s['date']} {s['slot']}" for s in avail["available_slots"][:8]]
-            fallback = (
-                f"Available slots for {avail['provider_name']} ({provider_id}): "
-                + (", ".join(slots_preview) if slots_preview else "No open slots found.")
-            )
+            if ru_mode:
+                fallback = (
+                    f"{avail['provider_name']} ({provider_id}) ke available slots: "
+                    + (", ".join(slots_preview) if slots_preview else "Koi open slot mojood nahi hai.")
+                )
+            else:
+                fallback = (
+                    f"Available slots for {avail['provider_name']} ({provider_id}): "
+                    + (", ".join(slots_preview) if slots_preview else "No open slots found.")
+                )
             return AgentResult(
                 agent_name=self.name,
                 reply=fallback,
@@ -241,7 +300,11 @@ class HomeServicesAgent:
             if not customer_id:
                 return AgentResult(
                     agent_name=self.name,
-                    reply="Please sign in so I can prepare your booking confirmation.",
+                    reply=(
+                        "Booking confirm karne ke liye bara-e-karam pehle sign in karein."
+                        if ru_mode
+                        else "Please sign in so I can prepare your booking confirmation."
+                    ),
                     llm_mode="fallback",
                     tool_calls=tool_calls,
                     data={"providers": providers},
@@ -250,14 +313,22 @@ class HomeServicesAgent:
             if not chosen_pid:
                 return AgentResult(
                     agent_name=self.name,
-                    reply=f"I could not find a matching verified Home Services provider{' in ' + area if area else ''}.",
+                    reply=(
+                        f"{area + ' mein ' if area else ''}koi matching verified Home Services provider nahi mila."
+                        if ru_mode
+                        else f"I could not find a matching verified Home Services provider{' in ' + area if area else ''}."
+                    ),
                     llm_mode="fallback",
                     tool_calls=tool_calls,
                 )
             if not area:
                 return AgentResult(
                     agent_name=self.name,
-                    reply="Which Karachi area should the provider visit (e.g., DHA, Clifton, PECHS, Gulshan-e-Iqbal)?",
+                    reply=(
+                        "Bara-e-karam Karachi ka area batayein jahan service chahiye (maslan DHA, Clifton, PECHS, Gulshan-e-Iqbal)?"
+                        if ru_mode
+                        else "Which Karachi area should the provider visit (e.g., DHA, Clifton, PECHS, Gulshan-e-Iqbal)?"
+                    ),
                     llm_mode="fallback",
                     tool_calls=tool_calls,
                     data={"providers": providers},
@@ -283,13 +354,22 @@ class HomeServicesAgent:
             chosen_slot = target_slot or avail["available_slots"][0]["slot"]
             if not target_date or not target_slot:
                 slots_preview = [f"{s['date']} {s['slot']}" for s in avail["available_slots"][:6]]
-                return AgentResult(
-                    agent_name=self.name,
-                    reply=(
+                reply_slots = (
+                    (
+                        f"{avail['provider_name']} ({chosen_pid}) {area} mein service dete hain. "
+                        f"Booking tayyar karne ke liye date aur time slot batayein. "
+                        f"Available slots: {', '.join(slots_preview)}."
+                    )
+                    if ru_mode
+                    else (
                         f"I found {avail['provider_name']} ({chosen_pid}) serving {area}. "
                         f"Please specify a date and time slot to prepare your booking. "
                         f"Open slots include: {', '.join(slots_preview)}."
-                    ),
+                    )
+                )
+                return AgentResult(
+                    agent_name=self.name,
+                    reply=reply_slots,
                     llm_mode="fallback",
                     tool_calls=tool_calls,
                     data={"providers": providers, "availability": avail},
@@ -314,15 +394,26 @@ class HomeServicesAgent:
                     errors=[pending["error"]],
                 )
             summary = pending["summary"]
-            fallback = (
-                "Your booking summary is ready for confirmation:\n"
-                f"- Service: {summary['service_name']}\n"
-                f"- Provider: {summary['provider_name']}\n"
-                f"- Area: {summary['area']}\n"
-                f"- Slot: {summary['date']} at {summary['slot']}\n"
-                f"- Estimated Price: PKR {summary['quoted_price_pkr']}\n"
-                "Please confirm below to finalize your booking."
-            )
+            if ru_mode:
+                fallback = (
+                    "Aap ki booking summary confirmation ke liye tayyar hai:\n"
+                    f"- Service: {summary['service_name']}\n"
+                    f"- Provider: {summary['provider_name']}\n"
+                    f"- Area: {summary['area']}\n"
+                    f"- Slot: {summary['date']} at {summary['slot']}\n"
+                    f"- Estimated Price: PKR {summary['quoted_price_pkr']}\n"
+                    "Booking final karne ke liye neeche confirm karein."
+                )
+            else:
+                fallback = (
+                    "Your booking summary is ready for confirmation:\n"
+                    f"- Service: {summary['service_name']}\n"
+                    f"- Provider: {summary['provider_name']}\n"
+                    f"- Area: {summary['area']}\n"
+                    f"- Slot: {summary['date']} at {summary['slot']}\n"
+                    f"- Estimated Price: PKR {summary['quoted_price_pkr']}\n"
+                    "Please confirm below to finalize your booking."
+                )
             return AgentResult(
                 agent_name=self.name,
                 reply=fallback,

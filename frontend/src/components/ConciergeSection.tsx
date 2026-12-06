@@ -37,11 +37,18 @@ interface ConciergeSectionProps {
   onGoLogin: () => void;
 }
 
-const SUGGESTED_PROMPTS = [
+const SUGGESTED_PROMPTS_EN = [
   "Find an electrician.",
   "Book a doctor appointment.",
   "Check cancellation policy.",
   "Show my bookings.",
+];
+
+const SUGGESTED_PROMPTS_RU = [
+  "Mujhe Gulshan mein electrician chahiye.",
+  "Kal ke liye appointment book kar dein.",
+  "Meri booking cancel karni hai.",
+  "Aapki service ki policy kya hai?",
 ];
 
 const SLOT_MATCH_RE = /(202\d-\d{2}-\d{2})\s+(\d{2}:\d{2})/g;
@@ -82,6 +89,12 @@ export function ConciergeSection({
   const [isSending, setIsSending] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [preferredArea, setPreferredArea] = useState<string | null>(user?.area || null);
+  const [preferredLanguage, setPreferredLanguage] = useState<"Auto" | "English" | "Roman Urdu">(
+    user?.preferred_language === "Roman Urdu" ? "Roman Urdu" : "Auto"
+  );
+  const [activeLanguageLabel, setActiveLanguageLabel] = useState<string>(
+    user?.preferred_language || "English"
+  );
 
   const [confirmState, setConfirmState] = useState<
     Record<
@@ -117,6 +130,8 @@ export function ConciergeSection({
     setConversationId(makeConvId());
     setMessages([]);
     setPreferredArea(user?.area || null);
+    setPreferredLanguage(user?.preferred_language === "Roman Urdu" ? "Roman Urdu" : "Auto");
+    setActiveLanguageLabel(user?.preferred_language || "English");
     setErrorMsg(null);
     refreshConversationList();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -155,9 +170,11 @@ export function ConciergeSection({
       const res = await sahulatApi.sendChat({
         message: trimmed,
         conversation_id: conversationId,
+        preferred_language: preferredLanguage === "Auto" ? undefined : preferredLanguage,
       });
 
       if (res.preferred_area) setPreferredArea(res.preferred_area);
+      if (res.preferred_language) setActiveLanguageLabel(res.preferred_language);
 
       let fetchedProviders: ProviderRecord[] | undefined;
       const searchTool = [...res.tool_calls]
@@ -233,6 +250,8 @@ export function ConciergeSection({
     setConversationId(makeConvId());
     setMessages([]);
     setPreferredArea(user?.area || null);
+    setPreferredLanguage(user?.preferred_language === "Roman Urdu" ? "Roman Urdu" : "Auto");
+    setActiveLanguageLabel(user?.preferred_language || "English");
     setErrorMsg(null);
   };
 
@@ -303,7 +322,7 @@ export function ConciergeSection({
                 <div style={{ fontSize: "0.7rem", fontWeight: 600, letterSpacing: "0.14em", textTransform: "uppercase", color: "var(--color-text-muted)", marginBottom: "0.5rem" }}>
                   Suggested Prompts
                 </div>
-                {SUGGESTED_PROMPTS.map((p) => (
+                {(preferredLanguage === "Roman Urdu" ? SUGGESTED_PROMPTS_RU : SUGGESTED_PROMPTS_EN).map((p) => (
                   <button
                     key={p}
                     type="button"
@@ -354,8 +373,36 @@ export function ConciergeSection({
               </div>
             </div>
 
-            <div style={{ fontSize: "0.72rem", color: "var(--color-text-muted)", borderTop: "1px solid var(--hairline)", paddingTop: "0.75rem" }}>
-              English · Urdu · Roman Urdu
+            <div style={{ borderTop: "1px solid var(--hairline)", paddingTop: "0.75rem" }}>
+              <div style={{ fontSize: "0.7rem", color: "var(--color-text-muted)", marginBottom: "0.4rem", textTransform: "uppercase", letterSpacing: "0.06em" }}>
+                Language
+              </div>
+              <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
+                {(["Auto", "English", "Roman Urdu"] as const).map((langOpt) => {
+                  const active = preferredLanguage === langOpt;
+                  return (
+                    <button
+                      key={langOpt}
+                      type="button"
+                      onClick={() => {
+                        setPreferredLanguage(langOpt);
+                        if (langOpt !== "Auto") setActiveLanguageLabel(langOpt);
+                      }}
+                      style={{
+                        fontSize: "0.72rem",
+                        padding: "0.25rem 0.55rem",
+                        border: "1px solid var(--hairline)",
+                        backgroundColor: active ? "var(--color-evergreen)" : "transparent",
+                        color: active ? "#FAFAF6" : "var(--color-text-muted)",
+                        cursor: "pointer",
+                        fontWeight: active ? 600 : 400,
+                      }}
+                    >
+                      {langOpt}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </aside>
 
@@ -371,6 +418,9 @@ export function ConciergeSection({
                     {preferredArea}
                   </span>
                 )}
+                <span style={{ color: "var(--color-text-muted)", marginLeft: "8px", fontSize: "0.72rem" }}>
+                  · {preferredLanguage === "Auto" ? `Auto (${activeLanguageLabel})` : preferredLanguage}
+                </span>
               </div>
 
               {user ? (
@@ -608,7 +658,7 @@ export function ConciergeSection({
                 className="chat-composer-input"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="Write a message in English or Urdu..."
+                placeholder="Write a message in English or Roman Urdu..."
                 aria-label="Message Sahulat"
               />
               <button

@@ -97,6 +97,7 @@ class ConciergeState(TypedDict):
     conversation_id: str
     preferred_area: Optional[str]
     preferred_language: Optional[str]
+    language_override: Optional[str]
     user_memories: list[dict[str, Any]]
     history_context: list[dict[str, str]]
     active_intent: Optional[str]
@@ -225,7 +226,8 @@ class ConciergeOrchestrator:
 
     def _orchestrator_node(self, state: ConciergeState) -> dict[str, Any]:
         updated_area = extract_area(state["message"], default_area=state.get("preferred_area"))
-        detected_lang = detect_language(
+        override = state.get("language_override")
+        detected_lang = override or detect_language(
             state["message"],
             fallback_language=state.get("preferred_language") or "English",
         )
@@ -335,13 +337,18 @@ class ConciergeOrchestrator:
         lowered = message.lower()
         cid = state.get("customer_id")
         conv_id = state["conversation_id"]
+        ru_mode = is_roman_urdu_mode(state.get("preferred_language"))
         tool_calls = list(state.get("tool_calls", []))
         confirmations = list(state.get("pending_confirmations", []))
         errors = list(state.get("errors", []))
         outputs = list(state.get("agent_outputs", []))
 
         if not cid:
-            reply = "Please provide your customer ID (for example `C00001`) to access your simulated Sahulat Wallet."
+            reply = (
+                "Apna simulated Sahulat Wallet check karne ke liye bara-e-karam sign in karein ya customer ID (maslan `C00001`) dein."
+                if ru_mode
+                else "Please provide your customer ID (for example `C00001`) to access your simulated Sahulat Wallet."
+            )
             data: dict[str, Any] = {}
         else:
             amt_match = re.search(r"(?:pkr|rs\.?)\s*(\d+)", lowered)
@@ -359,17 +366,30 @@ class ConciergeOrchestrator:
                 tool_calls.append({"tool": "create_pending_payment_confirmation", "success": prep["success"]})
                 if prep["success"]:
                     s = prep["summary"]
-                    reply = (
-                        "Your wallet payment summary is ready for confirmation:\n"
-                        f"- Amount: PKR {s['amount_pkr']}\n"
-                        f"- Current Balance: PKR {s['current_balance_pkr']}\n"
-                        f"- Balance After Payment: PKR {s['balance_after_pkr']}\n"
-                        "Please confirm below to complete payment."
-                    )
+                    if ru_mode:
+                        reply = (
+                            "Aap ki wallet payment summary confirmation ke liye tayyar hai:\n"
+                            f"- Raqam: PKR {s['amount_pkr']}\n"
+                            f"- Maujooda Balance: PKR {s['current_balance_pkr']}\n"
+                            f"- Payment ke baad Balance: PKR {s['balance_after_pkr']}\n"
+                            "Payment mukammal karne ke liye neeche confirm karein."
+                        )
+                    else:
+                        reply = (
+                            "Your wallet payment summary is ready for confirmation:\n"
+                            f"- Amount: PKR {s['amount_pkr']}\n"
+                            f"- Current Balance: PKR {s['current_balance_pkr']}\n"
+                            f"- Balance After Payment: PKR {s['balance_after_pkr']}\n"
+                            "Please confirm below to complete payment."
+                        )
                     confirmations.append(prep)
                     data = {"pending_payment": prep}
                 else:
-                    reply = f"Cannot prepare wallet payment: {prep['error']}"
+                    reply = (
+                        f"Wallet payment tayyar nahi ho saki: {prep['error']}"
+                        if ru_mode
+                        else f"Cannot prepare wallet payment: {prep['error']}"
+                    )
                     errors.append(prep["error"])
                     data = {"error": prep["error"]}
             else:
@@ -377,11 +397,18 @@ class ConciergeOrchestrator:
                 tool_calls.append({"tool": "check_wallet_balance", "customer_id": cid})
                 if bal["found"]:
                     prefix = "Sahulat Wallet:" if cid.startswith("U") else f"Simulated Sahulat Wallet for {cid}:"
-                    reply = (
-                        f"{prefix} Balance PKR {bal['balance_pkr']}, "
-                        f"Session limit PKR {bal['session_limit_pkr']} "
-                        f"(Remaining this session: PKR {bal['remaining_session_limit_pkr']})."
-                    )
+                    if ru_mode:
+                        reply = (
+                            f"{prefix} Balance PKR {bal['balance_pkr']}, "
+                            f"Session limit PKR {bal['session_limit_pkr']} "
+                            f"(Is session mein baqi limit: PKR {bal['remaining_session_limit_pkr']})."
+                        )
+                    else:
+                        reply = (
+                            f"{prefix} Balance PKR {bal['balance_pkr']}, "
+                            f"Session limit PKR {bal['session_limit_pkr']} "
+                            f"(Remaining this session: PKR {bal['remaining_session_limit_pkr']})."
+                        )
                     data = {"wallet": bal}
                 else:
                     reply = bal["error"]
@@ -473,14 +500,20 @@ class ConciergeOrchestrator:
         }
 
     def _out_of_scope_node(self, state: ConciergeState) -> dict[str, Any]:
+        ru_mode = is_roman_urdu_mode(state.get("preferred_language"))
         outputs = list(state.get("agent_outputs", []))
         outputs.append(
             {
                 "intent": "out_of_scope",
                 "agent_name": "orchestrator",
                 "reply": (
-                    "I can only help with Sahulat household services, verified healthcare appointments, "
-                    "booking history/cancellations, Sahulat policies, and simulated wallet queries."
+                    "Main sirf Sahulat ki household services, verified healthcare appointments, "
+                    "booking history/cancellation, Sahulat policies, aur simulated wallet queries mein madad kar sakta hoon."
+                    if ru_mode
+                    else (
+                        "I can only help with Sahulat household services, verified healthcare appointments, "
+                        "booking history/cancellations, Sahulat policies, and simulated wallet queries."
+                    )
                 ),
                 "data": {"refused": True},
             }
@@ -501,12 +534,14 @@ class ConciergeOrchestrator:
         if len(outputs) == 1:
             return {"final_reply": outputs[0]["reply"]}
 
+        lang = state.get("preferred_language") or "English"
         sections = [f"[{o['agent_name']}]\n{o['reply']}" for o in outputs]
         fallback_combined = "\n\n".join(sections)
         gen = self.llm.generate(
             system_prompt=(
-                "Combine these verified specialist outputs into one clear response without changing or inventing "
-                "any provider names, prices, slots, confirmation IDs, or policies."
+                f"Combine these verified specialist outputs into one clear response in {lang} "
+                "(use natural Pakistani Roman Urdu in Latin script if Roman Urdu is selected, never Urdu script) "
+                "without changing or inventing any provider names, prices, slots, confirmation IDs, ticket IDs, or policies."
             ),
             user_prompt=fallback_combined,
             fallback_text=fallback_combined,
@@ -570,6 +605,7 @@ class ConciergeOrchestrator:
         conversation_id: str = "default",
         preferred_area: str | None = None,
         preferred_language: str | None = None,
+        language_override: str | None = None,
         user_memories: list[dict[str, Any]] | None = None,
         active_intent: str | None = None,
         history_context: list[dict[str, str]] | None = None,
@@ -581,6 +617,7 @@ class ConciergeOrchestrator:
             "conversation_id": conversation_id,
             "preferred_area": preferred_area,
             "preferred_language": preferred_language,
+            "language_override": language_override,
             "user_memories": user_memories or [],
             "history_context": history_context or [],
             "active_intent": active_intent,

@@ -23,7 +23,11 @@ def _parse_prefs(raw: str | None) -> dict[str, Any]:
         return {}
 
 
-def extract_preferences_from_message(message: str, current_prefs: dict[str, Any]) -> dict[str, Any]:
+def extract_preferences_from_message(
+    message: str,
+    current_prefs: dict[str, Any],
+    explicit_language: str | None = None,
+) -> dict[str, Any]:
     """Update structured user preferences (female provider, verified only, language) from text."""
     updated = dict(current_prefs)
     lowered = message.lower()
@@ -33,10 +37,13 @@ def extract_preferences_from_message(message: str, current_prefs: dict[str, Any]
     if "verified" in lowered:
         updated["verified_only"] = True
 
-    fallback_lang = str(current_prefs.get("preferred_language") or "English")
-    detected_lang = detect_language(message, fallback_language=fallback_lang)
-    if detected_lang:
-        updated["preferred_language"] = detected_lang
+    if explicit_language:
+        updated["preferred_language"] = explicit_language
+    else:
+        fallback_lang = str(current_prefs.get("preferred_language") or "English")
+        detected_lang = detect_language(message, fallback_language=fallback_lang)
+        if detected_lang:
+            updated["preferred_language"] = detected_lang
 
     return updated
 
@@ -215,9 +222,14 @@ def update_conversation_context(
     message: str,
     new_area: str | None = None,
     active_intent: str | None = None,
+    explicit_language: str | None = None,
 ) -> Conversation:
     """Persist updated preferred_area, preferences_json, and active_intent."""
-    prefs = extract_preferences_from_message(message, _parse_prefs(conv.preferences_json))
+    prefs = extract_preferences_from_message(
+        message,
+        _parse_prefs(conv.preferences_json),
+        explicit_language=explicit_language,
+    )
     explicit_area = extract_area(message)
     if explicit_area:
         conv.preferred_area = explicit_area

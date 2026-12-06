@@ -11,6 +11,21 @@ class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000)
     conversation_id: Optional[str] = Field(default=None, max_length=64)
     customer_id: Optional[str] = Field(default=None, max_length=20)
+    preferred_language: Optional[str] = Field(default=None, max_length=30)
+
+    @field_validator("preferred_language")
+    @classmethod
+    def normalize_language(cls, v: Optional[str]) -> Optional[str]:
+        if not v:
+            return None
+        cleaned = v.strip()
+        if not cleaned or cleaned.lower() == "auto":
+            return None
+        allowed = {"english": "English", "roman urdu": "Roman Urdu", "urdu": "Urdu", "mixed": "Mixed"}
+        canonical = allowed.get(cleaned.lower())
+        if not canonical:
+            raise ValueError("preferred_language must be one of: Auto, English, Roman Urdu, Urdu, Mixed")
+        return canonical
 
     @field_validator("message")
     @classmethod
